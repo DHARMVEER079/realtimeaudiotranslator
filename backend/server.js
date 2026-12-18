@@ -270,7 +270,28 @@ const setBoundedCache = (cache, key, value) => {
   cache.set(key, value);
 };
 
-// Endpoint 2.5: Main Keyless Translation (Google Translate GTX -> MyMemory fallback)
+const formatPronunciation = async (translated, romanized, targetLanguage, pronunciationLanguage) => {
+  if (!pronunciationLanguage || pronunciationLanguage === 'Off') return '';
+  if (pronunciationLanguage === 'English' || pronunciationLanguage === 'English (India)') {
+    return romanized || '';
+  }
+  if (pronunciationLanguage === targetLanguage) return '';
+  const latinSeed = romanized || translated;
+  return (await transliterateToScript(latinSeed, pronunciationLanguage)) || romanized || '';
+};
+
+app.post('/api/transliterate', async (req, res) => {
+  try {
+    const { text = '', pronunciationLanguage = 'Hindi' } = req.body || {};
+    if (!text) return res.json({ pronunciation: '' });
+    const pronunciation = await transliterateToScript(text, pronunciationLanguage);
+    res.json({ pronunciation });
+  } catch {
+    res.json({ pronunciation: '' });
+  }
+});
+
+// Endpoint 2.5: Main Keyless Translation (Google GTX -> Google clients5 -> MyMemory)
 app.post('/api/translate-free', async (req, res) => {
   try {
     const {
@@ -291,10 +312,14 @@ app.post('/api/translate-free', async (req, res) => {
       return res.json(translationCache.get(cacheKey));
     }
 
-    // Primary: Google Translate public GTX endpoint (accurate native script + Romanized pronunciation)
+    const browserHeaders = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+    };
+
+    // Provider 1: Google Translate GTX endpoint
     try {
       const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(srcCode)}&tl=${encodeURIComponent(tgtCode)}&dt=t&dt=rm&q=${encodeURIComponent(text)}`;
-      const gtxRes = await fetch(gtxUrl, { signal: AbortSignal.timeout(4000) });
+      const gtxRes = await fetch(gtxUrl, { headers: browserHeaders, signal: AbortSignal.timeout(4000) });
       if (gtxRes.ok) {
         const gtxData = await gtxRes.json();
         if (Array.isArray(gtxData) && Array.isArray(gtxData[0])) {
@@ -312,44 +337,59 @@ app.post('/api/translate-free', async (req, res) => {
           const translated = translatedParts.join('').trim();
           const romanized = pronunciationParts.join(' ').trim();
           if (translated) {
-            let finalPronunciation = '';
-            if (pronunciationLanguage && pronunciationLanguage !== 'Off') {
-              if (pronunciationLanguage === 'English' || pronunciationLanguage === 'English (India)') {
-                finalPronunciation = romanized;
-              } else if (pronunciationLanguage === targetLanguage) {
-                finalPronunciation = '';
-              } else {
-                const latinSeed = romanized || translated;
-                finalPronunciation = (await transliterateToScript(latinSeed, pronunciationLanguage)) || romanized;
-              }
-            }
-
-            const payload = {
-              translation: translated,
-              pronunciation: finalPronunciation
-            };
+            const finalPronunciation = await formatPronunciation(translated, romanized, targetLanguage, pronunciationLanguage);
+            const payload = { translation: translated, pronunciation: finalPronunciation };
             setBoundedCache(translationCache, cacheKey, payload);
             return res.json(payload);
           }
         }
       }
     } catch (gtxErr) {
-      console.warn('Google GTX translation failed, falling back to MyMemory:', gtxErr.message);
+      console.warn('Google GTX translation skipped:', gtxErr.message);
     }
 
-    // Secondary fallback: MyMemory (requires explicit 2-letter source language)
+    // Provider 2: Google Translate clients5 endpoint
+    try {
+      const c5Url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(srcCode)}&tl=${encodeURIComponent(tgtCode)}&q=${encodeURIComponent(text)}`;
+      const c5Res = await fetch(c5Url, { headers: browserHeaders, signal: AbortSignal.timeout(4000) });
+      if (c5Res.ok) {
+        const c5Data = await c5Res.json();
+        let translated = '';
+        if (Array.isArray(c5Data)) {
+          translated = Array.isArray(c5Data[0]) ? String(c5Data[0][0] || '') : String(c5Data[0] || '');
+        }
+        translated = translated.trim();
+        if (translated) {
+          const finalPronunciation = await formatPronunciation(translated, '', targetLanguage, pronunciationLanguage);
+          const payload = { translation: translated, pronunciation: finalPronunciation };
+          setBoundedCache(translationCache, cacheKey, payload);
+          return res.json(payload);
+        }
+      }
+    } catch (c5Err) {
+      console.warn('Google clients5 translation skipped:', c5Err.message);
+    }
+
+    // Provider 3: MyMemory (reject quota warning messages so they are never shown as translations)
     const mmSrc = srcCode === 'auto' ? 'en' : srcCode;
     const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${mmSrc}|${tgtCode}`;
-    const response = await fetch(mmUrl);
+    const response = await fetch(mmUrl, { signal: AbortSignal.timeout(4000) });
     const data = await response.json();
+    const mmText = data?.responseData?.translatedText || '';
 
-    if (data.responseData && data.responseData.translatedText) {
-      const payload = { translation: data.responseData.translatedText, pronunciation: '' };
+    if (
+      data?.responseStatus === 200 &&
+      mmText &&
+      !mmText.toUpperCase().includes('MYMEMORY WARNING') &&
+      !mmText.toUpperCase().includes('USAGELIMITS')
+    ) {
+      const finalPronunciation = await formatPronunciation(mmText.trim(), '', targetLanguage, pronunciationLanguage);
+      const payload = { translation: mmText.trim(), pronunciation: finalPronunciation };
       setBoundedCache(translationCache, cacheKey, payload);
-      res.json(payload);
-    } else {
-      throw new Error('Failed to get translation from fallback providers.');
+      return res.json(payload);
     }
+
+    return res.status(503).json({ error: 'All server translation providers are temporarily rate-limited.' });
   } catch (error) {
     console.error('Free translation error:', error);
     res.status(500).json({ error: error.message || 'Failed to translate.' });
@@ -374,22 +414,31 @@ app.get('/api/tts', async (req, res) => {
       return res.send(ttsCache.get(ttsKey));
     }
 
-    const fetchTts = (code) => {
-      const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(code)}&q=${encodeURIComponent(clippedText)}`;
-      return fetch(ttsUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-        },
-        signal: AbortSignal.timeout(4000)
-      });
+    const fetchTts = async (code) => {
+      const urls = [
+        `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(code)}&q=${encodeURIComponent(clippedText)}`,
+        `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${encodeURIComponent(code)}&q=${encodeURIComponent(clippedText)}`
+      ];
+      for (const ttsUrl of urls) {
+        try {
+          const r = await fetch(ttsUrl, {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+            },
+            signal: AbortSignal.timeout(4000)
+          });
+          if (r.ok) return r;
+        } catch {}
+      }
+      return null;
     };
 
     let ttsRes = await fetchTts(rawTl);
-    if (!ttsRes.ok && ttsFallbackLangMap[rawTl]) {
+    if (!ttsRes && ttsFallbackLangMap[rawTl]) {
       ttsRes = await fetchTts(ttsFallbackLangMap[rawTl]);
     }
 
-    if (!ttsRes.ok) {
+    if (!ttsRes) {
       return res.status(404).json({ error: `TTS unavailable for ${targetLanguage}` });
     }
 

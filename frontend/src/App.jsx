@@ -6,7 +6,7 @@ import Settings from './components/Settings';
 import Subtitles from './components/Subtitles';
 import AuthPage from './components/AuthPage';
 import AboutModal from './components/AboutModal';
-import { LOCALE_MAP, INDIAN_LANGUAGE_CODES } from './languages';
+import { LOCALE_MAP, LANG_CODE_MAP, INDIAN_LANGUAGE_CODES } from './languages';
 
 const App = () => {
   // Application State
@@ -115,6 +115,96 @@ const App = () => {
       return INDIAN_LANGUAGE_CODES.has(tgt) ? 'en-IN' : 'en-US';
     }
     return LOCALE_MAP[src] || 'en-US';
+  };
+
+  // Smart keyless translation: browser direct CORS first (bypasses shared Render datacenter IP limits), backend fallback
+  const translateFreeSmart = async (text, sourceLanguage, targetLanguage, pronunciationLanguage) => {
+    const srcCode = (sourceLanguage === 'Auto-Detect' || !sourceLanguage) ? 'auto' : (LANG_CODE_MAP[sourceLanguage] || 'en');
+    const tgtCode = LANG_CODE_MAP[targetLanguage] || 'hi';
+
+    const resolveBrowserPronunciation = async (translated, romanized) => {
+      if (!pronunciationLanguage || pronunciationLanguage === 'Off') return '';
+      if (pronunciationLanguage === 'English' || pronunciationLanguage === 'English (India)') {
+        return romanized || '';
+      }
+      if (pronunciationLanguage === targetLanguage) return '';
+      const latinSeed = romanized || translated;
+      try {
+        const tRes = await fetch('/api/transliterate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: latinSeed, pronunciationLanguage })
+        });
+        if (tRes.ok) {
+          const tData = await tRes.json();
+          if (tData?.pronunciation) return tData.pronunciation;
+        }
+      } catch (_) {}
+      return romanized || '';
+    };
+
+    // 1. Direct browser CORS -> translate.googleapis.com (uses user's own IP, not Render's shared IP)
+    try {
+      const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(srcCode)}&tl=${encodeURIComponent(tgtCode)}&dt=t&dt=rm&q=${encodeURIComponent(text)}`;
+      const gtxRes = await fetch(gtxUrl);
+      if (gtxRes.ok) {
+        const gtxData = await gtxRes.json();
+        if (Array.isArray(gtxData) && Array.isArray(gtxData[0])) {
+          const translatedParts = [];
+          const pronunciationParts = [];
+          for (const seg of gtxData[0]) {
+            if (Array.isArray(seg)) {
+              if (seg[0]) translatedParts.push(seg[0]);
+              else if (seg[2]) pronunciationParts.push(seg[2]);
+            }
+          }
+          const translated = translatedParts.join('').trim();
+          const romanized = pronunciationParts.join(' ').trim();
+          if (translated) {
+            return {
+              translation: translated,
+              pronunciation: await resolveBrowserPronunciation(translated, romanized)
+            };
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 2. Direct browser CORS -> clients5.google.com
+    try {
+      const c5Url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(srcCode)}&tl=${encodeURIComponent(tgtCode)}&q=${encodeURIComponent(text)}`;
+      const c5Res = await fetch(c5Url);
+      if (c5Res.ok) {
+        const c5Data = await c5Res.json();
+        let translated = '';
+        if (Array.isArray(c5Data)) {
+          translated = Array.isArray(c5Data[0]) ? String(c5Data[0][0] || '') : String(c5Data[0] || '');
+        }
+        translated = translated.trim();
+        if (translated) {
+          return {
+            translation: translated,
+            pronunciation: await resolveBrowserPronunciation(translated, '')
+          };
+        }
+      }
+    } catch (_) {}
+
+    // 3. Backend proxy fallback
+    const response = await fetch('/api/translate-free', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text,
+        targetLanguage,
+        sourceLanguage,
+        pronunciationLanguage
+      })
+    });
+    if (!response.ok) {
+      throw new Error('Translation providers unavailable.');
+    }
+    return response.json();
   };
 
   // Verify backend online status on mount
@@ -794,24 +884,14 @@ const App = () => {
             setStatus({ type: 'info', message: 'Translating speech...' });
 
             try {
-              const response = await fetch('/api/translate-free', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  text: resultText,
-                  targetLanguage: activeTarget,
-                  sourceLanguage: activeSource,
-                  pronunciationLanguage: activePronunciation
-                })
-              });
+              const data = await translateFreeSmart(
+                resultText,
+                activeSource,
+                activeTarget,
+                activePronunciation
+              );
 
-              if (!response.ok) {
-                throw new Error('Fallback translation request failed.');
-              }
-
-              const data = await response.json();
-
-              if (data.translation) {
+              if (data?.translation) {
                 const newSubtitle = {
                   id: Math.random().toString(36).substr(2, 9),
                   originalText: resultText,
@@ -1383,20 +1463,12 @@ const App = () => {
       }
 
       if (!data) {
-        const response = await fetch('/api/translate-free', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text,
-            targetLanguage: activeTarget,
-            sourceLanguage: activeSource,
-            pronunciationLanguage: activePronunciation
-          })
-        });
-        if (!response.ok) {
-          throw new Error('Translation request failed.');
-        }
-        data = await response.json();
+        data = await translateFreeSmart(
+          text,
+          activeSource,
+          activeTarget,
+          activePronunciation
+        );
       }
 
       if (data?.translation) {
