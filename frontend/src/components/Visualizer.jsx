@@ -116,24 +116,22 @@ const Visualizer = ({ isListening, stream, mode }) => {
         ctx.stroke();
         ctx.shadowBlur = 0; // reset
       } else {
-        // Idle mode: draw a slow, soothing synthetic sine wave
-        ctx.lineWidth = 2;
-        const gradient = ctx.createLinearGradient(0, 0, width, 0);
-        gradient.addColorStop(0, 'rgba(129, 140, 248, 0.2)');
-        gradient.addColorStop(0.5, 'rgba(167, 139, 250, 0.4)');
-        gradient.addColorStop(1, 'rgba(244, 63, 94, 0.2)');
-        ctx.strokeStyle = gradient;
+        // Idle mode or mobile SpeechRecognition mode (no concurrent getUserMedia stream)
+        ctx.lineWidth = isListening ? 3 : 2;
+        if (isListening) {
+          ctx.shadowBlur = 12;
+          ctx.shadowColor = 'rgba(129, 140, 248, 0.45)';
+        }
 
         // Draw multiple offset waves for a rich, layered fluid effect
         for (let w = 0; w < 3; w++) {
           ctx.beginPath();
-          const amplitude = 15 - w * 4;
-          const frequency = 0.01 + w * 0.005;
-          const speed = 0.03 - w * 0.005;
+          const amplitude = isListening ? (26 - w * 6) : (15 - w * 4);
+          const frequency = (isListening ? 0.018 : 0.01) + w * 0.005;
 
-          ctx.strokeStyle = w === 1 
-            ? 'rgba(167, 139, 250, 0.35)' 
-            : w === 2 ? 'rgba(244, 63, 94, 0.15)' : 'rgba(129, 140, 248, 0.15)';
+          ctx.strokeStyle = isListening
+            ? (w === 1 ? 'rgba(167, 139, 250, 0.85)' : w === 2 ? 'rgba(244, 63, 94, 0.65)' : 'rgba(129, 140, 248, 0.75)')
+            : (w === 1 ? 'rgba(167, 139, 250, 0.35)' : w === 2 ? 'rgba(244, 63, 94, 0.15)' : 'rgba(129, 140, 248, 0.15)');
 
           for (let x = 0; x < width; x++) {
             const y = height / 2 + Math.sin(x * frequency + phase + w * 1.5) * amplitude;
@@ -142,8 +140,9 @@ const Visualizer = ({ isListening, stream, mode }) => {
           }
           ctx.stroke();
         }
+        ctx.shadowBlur = 0;
 
-        phase += 0.02;
+        phase += isListening ? 0.065 : 0.02;
       }
     };
 

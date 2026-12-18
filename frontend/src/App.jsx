@@ -459,6 +459,7 @@ const App = () => {
 
     speakDelayTimerRef.current = setTimeout(() => {
       speakDelayTimerRef.current = null;
+      try { window.speechSynthesis.resume(); } catch (_) {}
       window.speechSynthesis.speak(utterance);
     }, 250);
   };
@@ -707,22 +708,28 @@ const App = () => {
     }
   };
 
-  // Local Web Speech Recognition Mode (100% Free, keyless fallback)
+  // Local Web Speech Recognition Mode (100% Free, keyless primary engine)
   const startLocalSpeechRecognition = async () => {
     try {
       if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
-        throw new Error("Browser Speech Recognition is not supported. Please use Google Chrome or Microsoft Edge.");
+        throw new Error("Browser Speech Recognition is not supported in this browser. Try Google Chrome or use Gemini AI (Backup).");
       }
 
-      // 1. Capture microphone stream so visualizer and pitch detector work
-      const audioStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        },
-        video: false
-      });
+      const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+      let audioStream = null;
+
+      // Desktop browsers share mic between getUserMedia (visualizer/pitch) and SpeechRecognition.
+      // Android/mobile OSes grant exclusive mic access, so skip getUserMedia on mobile so SpeechRecognition hears clearly.
+      if (!isMobileDevice) {
+        audioStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+          },
+          video: false
+        });
+      }
 
       setStream(audioStream);
       setIsListening(true);
@@ -735,75 +742,79 @@ const App = () => {
 
       setStatus({ type: 'success', message: `EchoSync Active: [Keyless Main • ${recognitionLocale} → ${targetLangRef.current}]` });
 
-      // 2. Set up client-side VAD & Pitch / Gender Classifier
+      // 2. Set up client-side VAD & Pitch / Gender Classifier (desktop stream only)
       clientGenderRef.current = 'unknown';
       setIsVoiceActive(false);
 
-      const audioContext = new (window.AudioContext || window.webkitAudioContext)();
-      const source = audioContext.createMediaStreamSource(audioStream);
-      const analyser = audioContext.createAnalyser();
-      analyser.fftSize = 2048; // Higher FFT size for pitch resolution
-      source.connect(analyser);
+      if (audioStream) {
+        const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        const source = audioContext.createMediaStreamSource(audioStream);
+        const analyser = audioContext.createAnalyser();
+        analyser.fftSize = 2048; // Higher FFT size for pitch resolution
+        source.connect(analyser);
 
-      const dataArray = new Uint8Array(analyser.frequencyBinCount);
-      const sampleRate = audioContext.sampleRate;
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        const sampleRate = audioContext.sampleRate;
 
-      let intervalId = setInterval(() => {
-        if (!audioStream.active) {
+        let intervalId = setInterval(() => {
+          if (!audioStream.active) {
+            clearInterval(intervalId);
+            return;
+          }
+          if (isSpeakingRef.current) {
+            setIsVoiceActive(false);
+            return;
+          }
+
+          // Get volume level
+          analyser.getByteTimeDomainData(dataArray);
+          let peak = 0;
+          for (let i = 0; i < dataArray.length; i++) {
+            const val = Math.abs(dataArray[i] - 128);
+            if (val > peak) peak = val;
+          }
+          const vol = peak / 128;
+
+          if (vol > 0.02) {
+            setIsVoiceActive(true);
+
+            // Classify pitch frequency to estimate gender
+            const freqData = new Uint8Array(analyser.frequencyBinCount);
+            analyser.getByteFrequencyData(freqData);
+
+            const binWidth = sampleRate / 2048;
+            const minBin = Math.floor(80 / binWidth);
+            const maxBin = Math.ceil(300 / binWidth);
+
+            let maxVal = -1;
+            let peakBin = -1;
+            for (let i = minBin; i <= maxBin; i++) {
+              if (freqData[i] > maxVal) {
+                maxVal = freqData[i];
+                peakBin = i;
+              }
+            }
+
+            if (maxVal > 40) {
+              const pitch = peakBin * binWidth;
+              if (pitch > 80 && pitch < 160) {
+                clientGenderRef.current = 'male';
+              } else if (pitch >= 160 && pitch < 300) {
+                clientGenderRef.current = 'female';
+              }
+            }
+          } else {
+            setIsVoiceActive(false);
+          }
+        }, 100);
+
+        vadCleanupRef.current = () => {
           clearInterval(intervalId);
-          return;
-        }
-        if (isSpeakingRef.current) {
-          setIsVoiceActive(false);
-          return;
-        }
-
-        // Get volume level
-        analyser.getByteTimeDomainData(dataArray);
-        let peak = 0;
-        for (let i = 0; i < dataArray.length; i++) {
-          const val = Math.abs(dataArray[i] - 128);
-          if (val > peak) peak = val;
-        }
-        const vol = peak / 128;
-
-        if (vol > 0.02) {
-          setIsVoiceActive(true);
-
-          // Classify pitch frequency to estimate gender
-          const freqData = new Uint8Array(analyser.frequencyBinCount);
-          analyser.getByteFrequencyData(freqData);
-
-          const binWidth = sampleRate / 2048;
-          const minBin = Math.floor(80 / binWidth);
-          const maxBin = Math.ceil(300 / binWidth);
-
-          let maxVal = -1;
-          let peakBin = -1;
-          for (let i = minBin; i <= maxBin; i++) {
-            if (freqData[i] > maxVal) {
-              maxVal = freqData[i];
-              peakBin = i;
-            }
-          }
-
-          if (maxVal > 40) {
-            const pitch = peakBin * binWidth;
-            if (pitch > 80 && pitch < 160) {
-              clientGenderRef.current = 'male';
-            } else if (pitch >= 160 && pitch < 300) {
-              clientGenderRef.current = 'female';
-            }
-          }
-        } else {
-          setIsVoiceActive(false);
-        }
-      }, 100);
-
-      vadCleanupRef.current = () => {
-        clearInterval(intervalId);
-        audioContext.close().catch(() => {});
-      };
+          audioContext.close().catch(() => {});
+        };
+      } else {
+        vadCleanupRef.current = null;
+      }
 
       // 3. Setup Browser Speech Recognition factory (fresh instance guarantees clean locale switches)
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -820,15 +831,18 @@ const App = () => {
           prev.onend = null;
           prev.onerror = null;
           prev.onresult = null;
+          prev.onspeechstart = null;
+          prev.onspeechend = null;
           try { prev.abort(); } catch (_) {}
         }
 
         const runStart = () => {
-          if (!isListeningRef.current || isSpeakingRef.current || !audioStream.active) return;
+          if (!isListeningRef.current || isSpeakingRef.current || (audioStream && !audioStream.active)) return;
 
           const activeLocale = getRecognitionLocale(sourceLangRef.current, targetLangRef.current);
           const recognition = new SpeechRecognition();
-          recognition.continuous = true;
+          // Android Chrome continuous=true often hangs/duplicates; single-utterance restart is rock-solid on mobile
+          recognition.continuous = !isMobileDevice;
           recognition.interimResults = true;
           recognition.maxAlternatives = 1;
           recognition.lang = activeLocale;
@@ -839,6 +853,11 @@ const App = () => {
             processedResultIndexRef.current = 0;
             setInterimText('');
           };
+
+          if (isMobileDevice) {
+            recognition.onspeechstart = () => setIsVoiceActive(true);
+            recognition.onspeechend = () => setIsVoiceActive(false);
+          }
 
           recognition.onresult = async (event) => {
             if (isSpeakingRef.current && !earbudsModeRef.current) return;
@@ -917,7 +936,10 @@ const App = () => {
             console.error("Browser speech recognition error:", event.error);
             if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
               preventAutoRestart = true;
-              setStatus({ type: 'error', message: 'Microphone/Speech permission blocked by browser.' });
+              setStatus({ type: 'error', message: 'Microphone/Speech permission blocked. Allow mic permission in Chrome / App Settings.' });
+            } else if (event.error === 'audio-capture') {
+              preventAutoRestart = true;
+              setStatus({ type: 'error', message: 'No microphone audio detected. Close other apps using mic and try again.' });
             } else if (event.error === 'language-not-supported') {
               preventAutoRestart = true;
               setStatus({ type: 'error', message: `${activeLocale} speech recognition not supported in this browser. Use Google Chrome or add a Gemini Key.` });
@@ -932,10 +954,10 @@ const App = () => {
               !preventAutoRestart &&
               isListeningRef.current &&
               !isSpeakingRef.current &&
-              audioStream.active &&
+              (!audioStream || audioStream.active) &&
               recognitionRef.current === recognition
             ) {
-              spawnRecognition(150);
+              spawnRecognition(isMobileDevice ? 120 : 150);
             }
           };
 
