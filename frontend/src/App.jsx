@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Trash2, Download, Smartphone, Play, Square, ArrowLeftRight, Volume2, VolumeX, LogIn, LogOut, User } from 'lucide-react';
+import { Trash2, Download, Smartphone, Play, Square, ArrowLeftRight, Volume2, VolumeX, LogIn, LogOut, User, Info } from 'lucide-react';
 import Visualizer from './components/Visualizer';
 import Controls from './components/Controls';
 import Settings from './components/Settings';
 import Subtitles from './components/Subtitles';
 import AuthModal from './components/AuthModal';
+import AboutModal from './components/AboutModal';
 import { LOCALE_MAP, INDIAN_LANGUAGE_CODES } from './languages';
 
 const App = () => {
@@ -42,6 +43,7 @@ const App = () => {
     }
   });
   const [installPrompt, setInstallPrompt] = useState(null);
+  const [isAboutOpen, setIsAboutOpen] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(() =>
     window.location.pathname === '/login' || window.location.hash === '#login'
   );
@@ -1426,6 +1428,15 @@ const App = () => {
               <span>Install App</span>
             </button>
           )}
+          <button
+            type="button"
+            className="install-app-btn"
+            onClick={() => setIsAboutOpen(true)}
+            title="Learn how EchoSync works"
+          >
+            <Info size={14} />
+            <span>About</span>
+          </button>
           {authUser ? (
             <button
               type="button"
@@ -1615,6 +1626,11 @@ const App = () => {
         isOpen={isAuthOpen}
         onClose={() => setIsAuthOpen(false)}
         onAuthSuccess={handleAuthSuccess}
+      />
+
+      <AboutModal
+        isOpen={isAboutOpen}
+        onClose={() => setIsAboutOpen(false)}
       />
     </div>
   );
