@@ -1,6 +1,7 @@
 import dns from 'dns';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import express from 'express';
 import cors from 'cors';
@@ -420,12 +421,138 @@ app.get('/api/list-models', async (req, res) => {
   }
 });
 
-// Serve a basic status check
+// Serve a basic status check & lightweight keep-alive health check
 app.get('/api/status', (req, res) => {
   res.json({ 
     status: 'online', 
     hasApiKey: !!process.env.GEMINI_API_KEY 
   });
+});
+
+app.get('/api/health', (req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'echosync',
+    uptime: Math.round(process.uptime()),
+    timestamp: new Date().toISOString()
+  });
+});
+
+// Lightweight Stateless-Token Auth (works cleanly on ephemeral hosts like Render Free)
+const AUTH_SECRET = process.env.AUTH_SECRET || crypto.randomBytes(32).toString('hex');
+const usersStore = new Map();
+
+const hashPassword = (password, salt = crypto.randomBytes(16).toString('hex')) => {
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+};
+
+const verifyPassword = (password, storedHash) => {
+  const [salt, expectedHex] = (storedHash || '').split(':');
+  if (!salt || !expectedHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+};
+
+const signAuthToken = (user) => {
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: user.id,
+      email: user.email,
+      name: user.name,
+      exp: Date.now() + 7 * 24 * 60 * 60 * 1000
+    })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', AUTH_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+};
+
+const verifyAuthToken = (token) => {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const [payload, sig] = token.split('.');
+  const expectedSig = crypto.createHmac('sha256', AUTH_SECRET).update(payload).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!decoded.exp || decoded.exp < Date.now()) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+};
+
+// Optional pre-seeded keep-alive account via Render/host environment variables
+if (process.env.KEEPALIVE_EMAIL && process.env.KEEPALIVE_PASSWORD) {
+  const email = process.env.KEEPALIVE_EMAIL.trim().toLowerCase();
+  usersStore.set(email, {
+    id: 'keepalive-user',
+    name: process.env.KEEPALIVE_NAME || 'KeepAlive User',
+    email,
+    passwordHash: hashPassword(process.env.KEEPALIVE_PASSWORD)
+  });
+}
+
+const handleRegister = (req, res) => {
+  const { name = '', email = '', username = '', password = '' } = req.body || {};
+  const normalizedEmail = (email || username).trim().toLowerCase();
+  if (!normalizedEmail || !password || password.length < 6) {
+    return res.status(400).json({ error: 'Valid email/username and password (min 6 characters) are required.' });
+  }
+  if (usersStore.has(normalizedEmail)) {
+    return res.status(409).json({ error: 'An account with this email already exists.' });
+  }
+
+  const user = {
+    id: crypto.randomUUID(),
+    name: name.trim() || normalizedEmail.split('@')[0],
+    email: normalizedEmail,
+    passwordHash: hashPassword(password)
+  };
+  usersStore.set(normalizedEmail, user);
+
+  const safeUser = { id: user.id, name: user.name, email: user.email };
+  res.status(201).json({ token: signAuthToken(safeUser), user: safeUser });
+};
+
+const handleLogin = (req, res) => {
+  const { email = '', username = '', password = '' } = req.body || {};
+  const normalizedEmail = (email || username).trim().toLowerCase();
+  if (!normalizedEmail || !password) {
+    return res.status(400).json({ error: 'Email/username and password are required.' });
+  }
+
+  const user = usersStore.get(normalizedEmail);
+  if (!user || !verifyPassword(password, user.passwordHash)) {
+    return res.status(401).json({ error: 'Invalid credentials.' });
+  }
+
+  const safeUser = { id: user.id, name: user.name, email: user.email };
+  res.json({ token: signAuthToken(safeUser), user: safeUser });
+};
+
+app.post('/api/auth/register', handleRegister);
+app.post('/api/register', handleRegister);
+app.post('/api/auth/login', handleLogin);
+app.post('/api/login', handleLogin);
+
+app.get('/api/auth/me', (req, res) => {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const decoded = verifyAuthToken(token);
+  if (!decoded) {
+    return res.status(401).json({ error: 'Invalid or expired session token.' });
+  }
+  res.json({ user: { id: decoded.sub, name: decoded.name, email: decoded.email } });
+});
+
+app.post('/api/auth/logout', (_req, res) => {
+  res.json({ ok: true });
 });
 
 // Serve built React frontend in production deployments

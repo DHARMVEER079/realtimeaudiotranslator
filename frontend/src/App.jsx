@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Trash2, Download, Smartphone, Play, Square, ArrowLeftRight, Volume2, VolumeX } from 'lucide-react';
+import { Trash2, Download, Smartphone, Play, Square, ArrowLeftRight, Volume2, VolumeX, LogIn, LogOut, User } from 'lucide-react';
 import Visualizer from './components/Visualizer';
 import Controls from './components/Controls';
 import Settings from './components/Settings';
 import Subtitles from './components/Subtitles';
+import AuthModal from './components/AuthModal';
 import { LOCALE_MAP, INDIAN_LANGUAGE_CODES } from './languages';
 
 const App = () => {
@@ -41,6 +42,17 @@ const App = () => {
     }
   });
   const [installPrompt, setInstallPrompt] = useState(null);
+  const [isAuthOpen, setIsAuthOpen] = useState(() =>
+    window.location.pathname === '/login' || window.location.hash === '#login'
+  );
+  const [authUser, setAuthUser] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('echosync_auth_user') || 'null');
+      return saved && saved.email ? saved : null;
+    } catch (_) {
+      return null;
+    }
+  });
   const [favorites, setFavorites] = useState(() => {
     try {
       const parsed = JSON.parse(localStorage.getItem('echosync_favorites') || '[]');
@@ -1134,6 +1146,41 @@ const App = () => {
     URL.revokeObjectURL(url);
   };
 
+  useEffect(() => {
+    const token = localStorage.getItem('echosync_auth_token');
+    if (!token) return;
+    fetch('/api/auth/me', {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.user) {
+          setAuthUser(data.user);
+          localStorage.setItem('echosync_auth_user', JSON.stringify(data.user));
+        } else {
+          localStorage.removeItem('echosync_auth_token');
+          localStorage.removeItem('echosync_auth_user');
+          setAuthUser(null);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleAuthSuccess = (user, token) => {
+    localStorage.setItem('echosync_auth_token', token);
+    localStorage.setItem('echosync_auth_user', JSON.stringify(user));
+    setAuthUser(user);
+    setStatus({ type: 'success', message: `Signed in as ${user.name || user.email}` });
+  };
+
+  const handleLogout = () => {
+    fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    localStorage.removeItem('echosync_auth_token');
+    localStorage.removeItem('echosync_auth_user');
+    setAuthUser(null);
+    setStatus({ type: 'info', message: 'Signed out.' });
+  };
+
   const toggleFavorite = (item) => {
     setFavorites((prev) => {
       const exists = prev.some(
@@ -1361,7 +1408,7 @@ const App = () => {
           </div>
         </div>
 
-        {/* Global Connection Status & Mobile Install Pill */}
+        {/* Global Connection Status, Account & Mobile Install Pill */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
           {installPrompt && (
             <button
@@ -1377,6 +1424,27 @@ const App = () => {
             >
               <Smartphone size={15} />
               <span>Install App</span>
+            </button>
+          )}
+          {authUser ? (
+            <button
+              type="button"
+              className="install-app-btn"
+              onClick={handleLogout}
+              title={`Signed in as ${authUser.email} — click to sign out`}
+            >
+              <User size={14} />
+              <span>{authUser.name || authUser.email}</span>
+              <LogOut size={14} style={{ opacity: 0.75 }} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="install-app-btn"
+              onClick={() => setIsAuthOpen(true)}
+            >
+              <LogIn size={14} />
+              <span>Sign In</span>
             </button>
           )}
           <div className={`status-badge ${status.type === 'error' ? 'error' : ''}`}>
@@ -1542,6 +1610,12 @@ const App = () => {
           {speakOutput ? <Volume2 size={16} /> : <VolumeX size={16} />}
         </button>
       </div>
+
+      <AuthModal
+        isOpen={isAuthOpen}
+        onClose={() => setIsAuthOpen(false)}
+        onAuthSuccess={handleAuthSuccess}
+      />
     </div>
   );
 };
