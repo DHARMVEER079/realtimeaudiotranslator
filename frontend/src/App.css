@@ -960,3 +960,60 @@ body {
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
   animation: slide-in 0.2s ease-out;
 }
+
+/* Dedicated Sign-In / Register Page */
+.auth-page-container {
+  justify-content: flex-start;
+}
+
+.auth-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(320px, 440px);
+  gap: 2rem;
+  align-items: center;
+  flex: 1;
+  padding: 1rem 0 2rem;
+}
+
+@media (max-width: 900px) {
+  .auth-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.25rem;
+    align-items: stretch;
+  }
+}
+
+.auth-highlights {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.auth-highlight-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.85rem 1rem;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.auth-highlight-item svg {
+  color: var(--primary);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.auth-highlight-item strong {
+  display: block;
+  font-size: 0.9rem;
+  color: #f8fafc;
+  margin-bottom: 0.15rem;
+}
+
+.auth-highlight-item span {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}

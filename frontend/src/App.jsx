@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Trash2, Download, Smartphone, Play, Square, ArrowLeftRight, Volume2, VolumeX, LogIn, LogOut, User, Info } from 'lucide-react';
+import { Trash2, Download, Smartphone, Play, Square, ArrowLeftRight, Volume2, VolumeX, LogOut, User, Info } from 'lucide-react';
 import Visualizer from './components/Visualizer';
 import Controls from './components/Controls';
 import Settings from './components/Settings';
 import Subtitles from './components/Subtitles';
-import AuthModal from './components/AuthModal';
+import AuthPage from './components/AuthPage';
 import AboutModal from './components/AboutModal';
 import { LOCALE_MAP, INDIAN_LANGUAGE_CODES } from './languages';
 
@@ -44,9 +44,6 @@ const App = () => {
   });
   const [installPrompt, setInstallPrompt] = useState(null);
   const [isAboutOpen, setIsAboutOpen] = useState(false);
-  const [isAuthOpen, setIsAuthOpen] = useState(() =>
-    window.location.pathname === '/login' || window.location.hash === '#login'
-  );
   const [authUser, setAuthUser] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('echosync_auth_user') || 'null');
@@ -55,6 +52,18 @@ const App = () => {
       return null;
     }
   });
+  const [currentPath, setCurrentPath] = useState(() => window.location.pathname);
+
+  const navigateTo = (targetPath, replace = false) => {
+    if (window.location.pathname !== targetPath) {
+      if (replace) {
+        window.history.replaceState({}, '', targetPath);
+      } else {
+        window.history.pushState({}, '', targetPath);
+      }
+    }
+    setCurrentPath(targetPath);
+  };
   const [favorites, setFavorites] = useState(() => {
     try {
       const parsed = JSON.parse(localStorage.getItem('echosync_favorites') || '[]');
@@ -1149,6 +1158,22 @@ const App = () => {
   };
 
   useEffect(() => {
+    const onPopState = () => setCurrentPath(window.location.pathname);
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Enforce separate routes: /login (or /register) when signed out, /app when signed in
+  useEffect(() => {
+    const isAuthRoute = currentPath === '/login' || currentPath === '/register' || currentPath === '/signup';
+    if (!authUser && !isAuthRoute) {
+      navigateTo('/login', true);
+    } else if (authUser && (isAuthRoute || currentPath === '/')) {
+      navigateTo('/app', true);
+    }
+  }, [authUser, currentPath]);
+
+  useEffect(() => {
     const token = localStorage.getItem('echosync_auth_token');
     if (!token) return;
     fetch('/api/auth/me', {
@@ -1163,6 +1188,7 @@ const App = () => {
           localStorage.removeItem('echosync_auth_token');
           localStorage.removeItem('echosync_auth_user');
           setAuthUser(null);
+          navigateTo('/login', true);
         }
       })
       .catch(() => {});
@@ -1173,14 +1199,19 @@ const App = () => {
     localStorage.setItem('echosync_auth_user', JSON.stringify(user));
     setAuthUser(user);
     setStatus({ type: 'success', message: `Signed in as ${user.name || user.email}` });
+    navigateTo('/app');
   };
 
   const handleLogout = () => {
+    if (isListeningRef.current) {
+      stopListening();
+    }
     fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     localStorage.removeItem('echosync_auth_token');
     localStorage.removeItem('echosync_auth_user');
     setAuthUser(null);
     setStatus({ type: 'info', message: 'Signed out.' });
+    navigateTo('/login');
   };
 
   const toggleFavorite = (item) => {
@@ -1392,6 +1423,24 @@ const App = () => {
     }
   };
 
+  if (!authUser) {
+    const authInitialMode = currentPath === '/register' || currentPath === '/signup' ? 'register' : 'login';
+    return (
+      <>
+        <AuthPage
+          initialMode={authInitialMode}
+          onAuthSuccess={handleAuthSuccess}
+          onOpenAbout={() => setIsAboutOpen(true)}
+          statusMessage={status.message}
+        />
+        <AboutModal
+          isOpen={isAboutOpen}
+          onClose={() => setIsAboutOpen(false)}
+        />
+      </>
+    );
+  }
+
   return (
     <div className="app-container">
       {/* Header Area */}
@@ -1437,7 +1486,7 @@ const App = () => {
             <Info size={14} />
             <span>About</span>
           </button>
-          {authUser ? (
+          {authUser && (
             <button
               type="button"
               className="install-app-btn"
@@ -1447,15 +1496,6 @@ const App = () => {
               <User size={14} />
               <span>{authUser.name || authUser.email}</span>
               <LogOut size={14} style={{ opacity: 0.75 }} />
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="install-app-btn"
-              onClick={() => setIsAuthOpen(true)}
-            >
-              <LogIn size={14} />
-              <span>Sign In</span>
             </button>
           )}
           <div className={`status-badge ${status.type === 'error' ? 'error' : ''}`}>
@@ -1621,12 +1661,6 @@ const App = () => {
           {speakOutput ? <Volume2 size={16} /> : <VolumeX size={16} />}
         </button>
       </div>
-
-      <AuthModal
-        isOpen={isAuthOpen}
-        onClose={() => setIsAuthOpen(false)}
-        onAuthSuccess={handleAuthSuccess}
-      />
 
       <AboutModal
         isOpen={isAboutOpen}

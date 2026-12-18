@@ -26,7 +26,7 @@ From `echosync-translator/`:
 - `POST /api/auth/login` (alias `POST /api/login`) with `{ "email": "...", "password": "..." }` → returns `{ token, user }`
 - `POST /api/auth/register` (alias `POST /api/register`) with `{ "name": "...", "email": "...", "password": "..." }`
 - `GET /api/auth/me` with `Authorization: Bearer <token>`
-- UI login modal also opens automatically at `/login` or `#login`, or via the header **Sign In** button.
+- UI Sign In / Register routes live at `/login` and `/register` (redirecting to `/app` after authentication).
 
 ## 4. Mobile App (PWA) & Microphone Permissions
 - Once deployed over **HTTPS**, open the URL in **Android Chrome** (or Safari on iOS) and tap **Install App** (or *Add to Home Screen*) to install EchoSync as a standalone mobile app.
