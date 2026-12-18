@@ -1,0 +1,18 @@
+{
+  "name": "EchoSync - Real-Time Translator",
+  "short_name": "EchoSync",
+  "description": "Real-time voice & text translator with 20+ Indian & global languages, phonetic pronunciation, and live audiodub playback.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#060814",
+  "theme_color": "#060814",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
